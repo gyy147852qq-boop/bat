@@ -364,6 +364,19 @@ impl App {
                 }
             });
 
+        // Piped output stays in loop-through (byte-for-byte passthrough) mode, unless
+        // terminal formatting was explicitly requested (`--color=always`,
+        // `--decorations=always`, ...). Line numbers given on the command line do not
+        // leave loop-through mode: the loop-through printer adds them to the raw input.
+        let loop_through = !(self.interactive_output
+            || self.matches.get_one::<String>("color").map(|s| s.as_str()) == Some("always")
+            || self
+                .matches
+                .get_one::<String>("decorations")
+                .map(|s| s.as_str())
+                == Some("always")
+            || self.matches.get_flag("force-colorization"));
+
         Ok(Config {
             true_color: is_truecolor_terminal(),
             language: self
@@ -430,16 +443,14 @@ impl App {
                 },
             paging_mode,
             term_width: maybe_term_width.unwrap_or(Term::stdout().size().1 as usize),
-            loop_through: !(self.interactive_output
-                || self.matches.get_one::<String>("color").map(|s| s.as_str()) == Some("always")
-                || self
-                    .matches
-                    .get_one::<String>("decorations")
-                    .map(|s| s.as_str())
-                    == Some("always")
-                || self.matches.get_flag("force-colorization")
-                || self.number_from_cli
-                || self.number_nonblank_from_cli),
+            // Piped output stays in loop-through (byte-for-byte passthrough) mode. Line
+            // numbers requested on the command line are added by the loop-through
+            // printer instead of switching to the interactive printer, which skips
+            // binary content, decodes lines lossily and expands tabs.
+            loop_through,
+            line_numbers_in_loop_through: loop_through
+                && (self.number_from_cli || self.number_nonblank_from_cli)
+                && style_components.numbers(),
             tab_width: self
                 .matches
                 .get_one::<String>("tabs")

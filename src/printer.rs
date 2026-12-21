@@ -59,6 +59,26 @@ fn grapheme_width(grapheme: &str) -> usize {
     }
 }
 
+/// Whether the raw input line holds nothing but its line terminator. This is checked on
+/// the input rather than on the rendered line, because `--show-all` renders the
+/// terminator as a visible character. UTF-16 input is decoded first, since its
+/// terminator contains NUL bytes.
+fn is_blank_input_line(content_type: Option<ContentType>, line_buffer: &[u8]) -> bool {
+    match content_type {
+        Some(ContentType::UTF_16LE) => UTF_16LE
+            .decode_with_bom_removal(line_buffer)
+            .0
+            .trim_end_matches(['\r', '\n'])
+            .is_empty(),
+        Some(ContentType::UTF_16BE) => UTF_16BE
+            .decode_with_bom_removal(line_buffer)
+            .0
+            .trim_end_matches(['\r', '\n'])
+            .is_empty(),
+        _ => line_buffer.iter().all(|&b| b == b'\r' || b == b'\n'),
+    }
+}
+
 /// Decodes an input line to text and drops a byte order mark on the first line.
 fn decode_line(
     content_type: Option<ContentType>,
@@ -137,6 +157,8 @@ pub struct SimplePrinter<'a> {
     config: &'a Config<'a>,
     content_type: Option<ContentType>,
     consecutive_empty_lines: usize,
+    /// Number of non-blank lines seen so far, used for `-b` in loop-through mode
+    nonblank_line_count: usize,
 }
 
 impl<'a> SimplePrinter<'a> {
@@ -145,6 +167,21 @@ impl<'a> SimplePrinter<'a> {
             config,
             content_type: None,
             consecutive_empty_lines: 0,
+            nonblank_line_count: 0,
+        }
+    }
+
+    /// The line number column for numbered loop-through output (`-n`/`-b` when piped),
+    /// or an empty string when no line numbers were requested. Mirrors the
+    /// four-character line number column of the interactive printer.
+    fn line_number_column(&self, display_line_number: usize) -> String {
+        if !self.config.line_numbers_in_loop_through {
+            String::new()
+        } else if display_line_number == 0 {
+            // Blank line in number-nonblank mode: leave the column empty, like `cat -b`.
+            format!("{:4} ", "")
+        } else {
+            format!("{display_line_number:4} ")
         }
     }
 }
@@ -176,6 +213,25 @@ impl Printer for SimplePrinter<'_> {
         line_buffer: &[u8],
         _max_buffered_line_number: MaxBufferedLineNumber,
     ) -> Result<()> {
+        // In numbered loop-through mode (`-n` / `-b`), count non-blank lines for the
+        // whole input, including lines that are not printed, so the displayed numbers
+        // match the line numbers in the input, like in the interactive printer.
+        let display_line_number = if !self.config.line_numbers_in_loop_through {
+            0
+        } else if self.config.number_nonblank {
+            let is_blank_line = is_blank_input_line(self.content_type, line_buffer);
+            if !is_blank_line {
+                self.nonblank_line_count += 1;
+            }
+            if is_blank_line {
+                0
+            } else {
+                self.nonblank_line_count
+            }
+        } else {
+            line_number
+        };
+
         // Skip squeezed lines.
         if let Some(squeeze_limit) = self.config.squeeze_lines {
             if String::from_utf8_lossy(line_buffer)
@@ -192,6 +248,7 @@ impl Printer for SimplePrinter<'_> {
         }
 
         if !out_of_range {
+            let prefix = self.line_number_column(display_line_number);
             if self.config.show_nonprintable {
                 let line = replace_nonprintable(
                     line_buffer,
@@ -199,23 +256,25 @@ impl Printer for SimplePrinter<'_> {
                     self.config.term_width,
                     self.config.nonprintable_notation,
                 );
-                write!(handle, "{line}")?;
+                write!(handle, "{prefix}{line}")?;
             } else if self.config.sanitize {
                 let decoded = decode_line(self.content_type, line_number, line_buffer);
                 let line = sanitize(&decoded);
-                write!(handle, "{line}")?;
+                write!(handle, "{prefix}{line}")?;
             } else {
                 match handle {
-                    OutputHandle::IoWrite(handle) => handle.write_all(line_buffer)?,
+                    OutputHandle::IoWrite(handle) => {
+                        handle.write_all(prefix.as_bytes())?;
+                        handle.write_all(line_buffer)?;
+                    }
                     OutputHandle::FmtWrite(handle) => {
-                        write!(
-                            handle,
-                            "{}",
-                            std::str::from_utf8(line_buffer).map_err(|_| Error::Msg(
+                        let line = std::str::from_utf8(line_buffer).map_err(|_| {
+                            Error::Msg(
                                 "encountered invalid utf8 while printing to non-io buffer"
-                                    .to_string()
-                            ))?
-                        )?;
+                                    .to_string(),
+                            )
+                        })?;
+                        write!(handle, "{prefix}{line}")?;
                     }
                 }
             };
@@ -776,23 +835,8 @@ impl Printer for InteractivePrinter<'_> {
         line_buffer: &[u8],
         max_buffered_line_number: MaxBufferedLineNumber,
     ) -> Result<()> {
-        // Whether the line holds nothing but its line terminator. This is checked on
-        // the input rather than on the rendered line, because `--show-all` renders the
-        // terminator as a visible character. UTF-16 input is decoded first, since its
-        // terminator contains NUL bytes.
-        let is_blank_line = match self.content_type {
-            Some(ContentType::UTF_16LE) => UTF_16LE
-                .decode_with_bom_removal(line_buffer)
-                .0
-                .trim_end_matches(['\r', '\n'])
-                .is_empty(),
-            Some(ContentType::UTF_16BE) => UTF_16BE
-                .decode_with_bom_removal(line_buffer)
-                .0
-                .trim_end_matches(['\r', '\n'])
-                .is_empty(),
-            _ => line_buffer.iter().all(|&b| b == b'\r' || b == b'\n'),
-        };
+        // Whether the line holds nothing but its terminator.
+        let is_blank_line = is_blank_input_line(self.content_type, line_buffer);
 
         let line = if self.config.show_nonprintable {
             replace_nonprintable(

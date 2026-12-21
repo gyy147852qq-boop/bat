@@ -60,6 +60,11 @@ pub struct Config<'a> {
     /// Whether or not to simply loop through all input (`cat` mode)
     pub loop_through: bool,
 
+    /// Whether `-n`/`-b` given on the command line should add line numbers to the
+    /// loop-through (piped) output, like `cat -n` / `cat -b`. The input is still
+    /// passed through unchanged, byte for byte.
+    pub line_numbers_in_loop_through: bool,
+
     /// Whether or not the output should be colorized
     pub colored_output: bool,
 

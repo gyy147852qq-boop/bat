@@ -374,6 +374,69 @@ fn line_numbers_from_cli_in_loop_through_mode() {
         .stdout("   1 line 1\n   2 line 2\n   3 line 3\n   4 line 4\n   5 line 5\n   6 line 6\n   7 line 7\n   8 line 8\n   9 line 9\n  10 line 10\n");
 }
 
+// Regression test for https://github.com/sharkdp/bat/issues/4284
+#[test]
+fn line_numbers_from_cli_in_loop_through_mode_preserves_binary_content() {
+    let output = bat()
+        .arg("-n")
+        .write_stdin(&b"first line\nsecond\0line\nthird line\n"[..])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        output,
+        b"   1 first line\n   2 second\0line\n   3 third line\n".to_vec()
+    );
+}
+
+// Regression test for https://github.com/sharkdp/bat/issues/4284
+#[test]
+fn line_numbers_from_cli_in_loop_through_mode_preserves_non_utf8_bytes() {
+    let tmp_dir = tempdir().expect("can create temporary directory");
+    let input = tmp_dir.path().join("latin1.txt");
+    std::fs::write(&input, b"caf\xe9\n").expect("can write temporary file");
+
+    let output = bat()
+        .arg("-n")
+        .arg(&input)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(output, b"   1 caf\xe9\n".to_vec());
+}
+
+#[test]
+fn number_nonblank_from_cli_in_loop_through_mode_preserves_binary_content() {
+    let output = bat()
+        .arg("-b")
+        .write_stdin(&b"first\n\n\0binary\n\nlast"[..])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(
+        output,
+        b"   1 first\n     \n   2 \0binary\n     \n   3 last".to_vec()
+    );
+}
+
+#[test]
+fn number_from_env_var_ignored_in_loop_through_mode() {
+    bat()
+        .env("BAT_OPTS", "--number")
+        .arg("multiline.txt")
+        .assert()
+        .success()
+        .stdout(
+            "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8\nline 9\nline 10\n",
+        );
+}
+
 #[test]
 fn style_from_env_var_ignored_and_line_numbers_from_cli_in_loop_through_mode() {
     bat()
